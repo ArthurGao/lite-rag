@@ -461,7 +461,10 @@ class RagEngine:
         pages: tuple[int, ...] = (),
     ) -> Upserted:
         """Store a document, replacing any earlier version. Unchanged content is a no-op.
-        `pages`: where each page starts in `text`, so chunks can cite their page."""
+        `pages`: where each page starts in `text`, so chunks can cite their page.
+        `metadata` is both identity and filter: it is part of the content hash (a change alone
+        re-chunks and re-embeds the document) and what `search(where=...)` matches. Keep volatile
+        values (timestamps, fetch times) out of it, or every upsert rebuilds the document."""
         ref = self._open(kb, create=True)
         meta = metadata or {}
         digest = content_hash(title, text, meta, pages)

@@ -64,6 +64,19 @@ def test_unchanged_content_is_skipped_and_changed_content_replaced(store: Cached
     assert engine.search("kb", "three", mode="bm25")[0].doc_id == "refunds"
 
 
+def test_changed_metadata_alone_is_a_new_version_and_moves_the_filter(store: CachedStore) -> None:
+    # metadata is both identity (content hash) and the search filter: a skipped upsert here
+    # would leave the document filed under the old value
+    engine = make_engine(store, size=200)
+    text = DOCS["refunds"]
+    engine.upsert_text("kb", "refunds", "Refunds", text, metadata={"lang": "en"})
+    moved = engine.upsert_text("kb", "refunds", "Refunds", text, metadata={"lang": "zh"})
+    assert moved.skipped is False
+    zh = engine.search("kb", "refunds", where={"lang": "zh"}, mode="bm25")
+    assert [h.doc_id for h in zh] == ["refunds"]
+    assert engine.search("kb", "refunds", where={"lang": "en"}, mode="bm25") == []
+
+
 def test_parent_child_returns_the_parent_of_the_matching_child(store: CachedStore) -> None:
     engine = make_engine(store, strategy="parent_child", size=30, overlap=0, parent_size=70)
     engine.upsert_text("kb", "d", "Policy", TEXT)
