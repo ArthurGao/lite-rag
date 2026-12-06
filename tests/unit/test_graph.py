@@ -1,3 +1,4 @@
+import json
 import threading
 from typing import Any
 
@@ -13,6 +14,7 @@ from lite_rag.graph import (
     GraphReply,
     Relation,
     entity_key,
+    grounded,
     seeds,
     to_graph,
     walk,
@@ -190,7 +192,9 @@ def _chunks(texts: list[str]) -> list[Chunk]:
 def test_the_extractor_calls_the_llm_once_per_chunk_with_the_passage_fenced() -> None:
     reply = '{"entities": [{"name": "Maria Keller", "type": "person"}], "relations": []}'
     llm = FakeLLM(reply=reply)
-    graphs = GraphExtractor(llm).extract(_chunks(["Maria leads Atlas.", "Tom leads Beacon."]))
+    graphs = GraphExtractor(llm).extract(
+        _chunks(["Maria leads Atlas. Ask Maria Keller.", "Tom leads Beacon. Ask Maria Keller."])
+    )
 
     assert (
         graphs
@@ -203,6 +207,45 @@ def test_the_extractor_calls_the_llm_once_per_chunk_with_the_passage_fenced() ->
     assert "Maria leads Atlas." not in user.content  # one chunk per call
     # no heading or title: a model lists them as entities of every chunk, hubs linking everything
     assert "Leads" not in user.content
+
+
+def test_entities_the_chunk_does_not_name_are_dropped_with_their_relations() -> None:
+    # a local model adds what it knows rather than what the passage says (Berlin): such an
+    # entity would link chunks that share nothing
+    reply = {
+        "entities": [{"name": "Maria Keller", "type": "person"}, {"name": "Berlin"}],
+        "relations": [{"source": "Maria Keller", "target": "Berlin", "description": "lives in"}],
+    }
+    llm = FakeLLM(reply=json.dumps(reply))
+    assert GraphExtractor(llm).extract(_chunks(["Maria Keller leads Atlas."])) == [
+        ChunkGraph((Entity("maria keller", "Maria Keller", "person"),), ())
+    ]
+
+
+def test_a_relation_end_the_chunk_does_not_name_is_dropped_with_the_relation() -> None:
+    graph = _graph({"entities": [], "relations": [{"source": "Atlas", "target": "Tom Osei"}]})
+    assert grounded(graph, "Atlas ships in May.") == ChunkGraph((Entity("atlas", "Atlas", ""),), ())
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("\uff2d\uff21\uff32\uff29\uff21 keller", "Maria Keller leads Atlas."),  # full width, case
+        ("Maria Keller", "MARIA   KELLER leads Atlas."),  # case, spacing
+        ("李明", "李明负责项目"),  # CJK: a substring, no word boundaries
+    ],
+)
+def test_a_name_the_chunk_writes_differently_is_kept(name: str, text: str) -> None:
+    graph = _graph({"entities": [{"name": name}, {"name": "Berlin"}], "relations": []})
+    assert [e.key for e in grounded(graph, text).entities] == [entity_key(name)]
+
+
+def test_dropped_entities_are_logged_with_their_count(caplog: pytest.LogCaptureFixture) -> None:
+    reply = {"entities": [{"name": "Atlas"}, {"name": "Berlin"}, {"name": "Tom"}], "relations": []}
+    with caplog.at_level("INFO", logger="lite_rag.graph"):
+        GraphExtractor(FakeLLM(reply=json.dumps(reply))).extract(_chunks(["Atlas."]))
+    [record] = caplog.records
+    assert record.getMessage() == "graph for chunk d#0: dropped 2 of 3 entities not in the chunk"
 
 
 def test_the_extractor_runs_calls_concurrently_up_to_its_limit() -> None:

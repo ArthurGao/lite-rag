@@ -34,7 +34,8 @@ TEMPLATES = ("graph_system.j2", "graph_user.j2")
 # Bump when what is asked for or how a reply becomes a graph changes (`GraphReply`, `to_graph`,
 # `entity_key`): stored graphs then no longer match, and the kb identity says so.
 # 2 (S16): the reply is constrained to `GraphReply`'s schema.
-CODE_VERSION = "2"
+# 3: entities the chunk does not name are dropped (`grounded`).
+CODE_VERSION = "3"
 
 MIN_SEED_CHARS = 2  # an entity name matched inside the query: shorter ones match by accident
 GENERIC_INSIDE = 2  # a name inside this many other entity names is a category word, not a seed
@@ -99,6 +100,18 @@ def to_graph(reply: GraphReply) -> ChunkGraph:
     return ChunkGraph(tuple(entities.values()), tuple(relations.values()))
 
 
+def grounded(graph: ChunkGraph, text: str) -> ChunkGraph:
+    """The part of `graph` the chunk `text` names: an entity whose key is not inside the text's
+    key (same normalisation, plain substring, so CJK names match too) is dropped, with every
+    relation touching it. A local model adds entities it knows of but the passage does not name;
+    in the graph they link chunks that share nothing."""
+    haystack = entity_key(text)
+    entities = tuple(e for e in graph.entities if e.key in haystack)
+    keep = {e.key for e in entities}
+    relations = tuple(r for r in graph.relations if r.source in keep and r.target in keep)
+    return ChunkGraph(entities, relations)
+
+
 class GraphExtractor:
     """One LLM call per chunk — the chunk's text only: given the document title, a local model
     lists the title itself as an entity of every chunk, and that hub links everything (eval,
@@ -112,6 +125,18 @@ class GraphExtractor:
         return self._calls.map(self._one, chunks)
 
     def _one(self, chunk: Chunk) -> ChunkGraph:
+        graph = self._ask(chunk)
+        kept = grounded(graph, chunk.text)
+        if dropped := len(graph.entities) - len(kept.entities):
+            log.info(
+                "graph for chunk %s: dropped %d of %d entities not in the chunk",
+                chunk.chunk_id,
+                dropped,
+                len(graph.entities),
+            )
+        return kept
+
+    def _ask(self, chunk: Chunk) -> ChunkGraph:
         """A reply off the schema is asked for once more; a failed call is not (lite-model
         already retried it)."""
         messages = render_pair(*TEMPLATES, passage=chunk.text)
